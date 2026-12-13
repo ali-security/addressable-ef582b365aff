@@ -300,6 +300,108 @@ shared_examples_for "converting from ASCII to unicode" do
       "M\303\274NCHEN.de"
     )
   end
+
+  # Nameprep doesn't allow these characters in a label (tables C.1.2 to C.9
+  # of RFC 3454) or maps them to nothing (table B.1), so a label that decodes
+  # to one of them is returned unchanged. Each label is "mün<character>chen".
+  {
+    "a right-to-left override (U+202E)" => "xn--mnchen-3ya3005d",
+    "a left-to-right mark (U+200E)" => "xn--mnchen-3ya7474d",
+    "a right-to-left mark (U+200F)" => "xn--mnchen-3ya5574d",
+    "a left-to-right embedding (U+202A)" => "xn--mnchen-3ya1794d",
+    "a deprecated format character (U+206A)" => "xn--mnchen-3ya3845d",
+    "a tag character (U+E0041)" => "xn--mnchen-3ya156944e",
+    "a language tag (U+E0001)" => "xn--mnchen-3ya931944e",
+    "a C1 control character (U+0085)" => "xn--mnchen-cba46g",
+    "a line separator (U+2028)" => "xn--mnchen-3ya5594d",
+    "an invisible function application (U+2061)" => "xn--mnchen-3ya1145d",
+    "an interlinear annotation anchor (U+FFF9)" => "xn--mnchen-3ya13333c",
+    "a musical format character (U+1D173)" => "xn--mnchen-3ya93326g",
+    "an Arabic end of ayah (U+06DD)" => "xn--mnchen-3ya551j",
+    "an ogham space mark (U+1680)" => "xn--mnchen-3ya9715b",
+    "a private use character (U+E000)" => "xn--mnchen-3ya15876b",
+    "a supplementary private use character (U+F0000)" =>
+      "xn--mnchen-3ya914379e",
+    "a noncharacter (U+FDD0)" => "xn--mnchen-3ya70982c",
+    "a supplementary noncharacter (U+10FFFF)" => "xn--mnchen-3ya789120g",
+    "a replacement character (U+FFFD)" => "xn--mnchen-3ya36333c",
+    "an ideographic description character (U+2FF0)" => "xn--mnchen-3ya5727g",
+    "a soft hyphen (U+00AD)" => "xn--mnchen-cja44d",
+    "a zero width space (U+200B)" => "xn--mnchen-3ya3274d",
+    "a zero width joiner (U+200D)" => "xn--mnchen-3ya9374d",
+    "a variation selector (U+FE0F)" => "xn--mnchen-3ya11492c",
+    "a zero width no-break space (U+FEFF)" => "xn--mnchen-3ya13313c",
+    "a combining grapheme joiner (U+034F)" => "xn--mnchen-3ya578b",
+    "a Mongolian free variation selector (U+180B)" => "xn--mnchen-3ya9338b",
+    "a Mongolian todo soft hyphen (U+1806)" => "xn--mnchen-3ya9928b"
+  }.each do |description, label|
+    it "should return the identity conversion for a label with " +
+        description do
+      expect(Addressable::IDNA.to_unicode(label)).to eq(label)
+      expect(Addressable::IDNA.to_unicode("www.#{label}.com")).to eq(
+        "www.#{label}.com"
+      )
+    end
+  end
+
+  # Controls, format characters and default ignorable code points change how
+  # a label displays, including those added to Unicode after the version
+  # nameprep is based on, so a label that decodes to one of them is returned
+  # unchanged too. Each label is "mün<character>chen".
+  {
+    "an Arabic letter mark (U+061C)" => "xn--mnchen-3ya116h",
+    "a left-to-right isolate (U+2066)" => "xn--mnchen-3ya1545d",
+    "a right-to-left isolate (U+2067)" => "xn--mnchen-3ya9545d",
+    "a first strong isolate (U+2068)" => "xn--mnchen-3ya7645d",
+    "a pop directional isolate (U+2069)" => "xn--mnchen-3ya5745d",
+    "a control character (U+0001)" => "xn--mn\u0001chen-n2a",
+    "a tab (U+0009)" => "xn--mn\tchen-n2a",
+    "a line feed (U+000A)" => "xn--mn\nchen-n2a",
+    "a carriage return (U+000D)" => "xn--mn\rchen-n2a",
+    "a delete character (U+007F)" => "xn--mn\u007Fchen-n2a",
+    "an invisible plus (U+2064)" => "xn--mnchen-3ya5345d",
+    "an Arabic number sign (U+0600)" => "xn--mnchen-3ya783h",
+    "a Hangul filler (U+115F)" => "xn--mnchen-3ya5764a",
+    "a shorthand format control (U+1BCA0)" => "xn--mnchen-3ya19691g",
+    "a reserved default ignorable code point (U+E0002)" =>
+      "xn--mnchen-3ya741944e"
+  }.each do |description, label|
+    it "should return the identity conversion for a label with " +
+        description do
+      expect(Addressable::IDNA.to_unicode(label)).to eq(label)
+      expect(Addressable::IDNA.to_unicode("www.#{label}.com")).to eq(
+        "www.#{label}.com"
+      )
+    end
+  end
+
+  {
+    "xn--mgbh0fb" => "\331\205\330\253\330\247\331\204",
+    "xn--4dbrk0ce" => "\327\231\327\251\327\250\327\220\327\234",
+    "xn--n3h" => "\342\230\203"
+  }.each do |label, decoded|
+    it "should convert '#{label}' correctly" do
+      expect(Addressable::IDNA.to_unicode("#{label}.example")).to eq(
+        "#{decoded}.example"
+      )
+    end
+  end
+end
+
+# Every Unicode scalar value, U+0000 to U+10FFFF without the surrogates.
+ALL_CODE_POINTS = ((0..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).
+  pack("U*").freeze
+
+shared_examples_for "matching display-changing characters" do
+  it "should match exactly the controls, format characters and default " +
+      "ignorable code points" do
+    expected = ALL_CODE_POINTS.scan(
+      /\p{Cc}|\p{Cf}|\p{Default_Ignorable_Code_Point}/
+    )
+    expect(ALL_CODE_POINTS.scan(Addressable::IDNA::DISPLAY_CHANGING)).to eq(
+      expected
+    )
+  end
 end
 
 describe Addressable::IDNA, "when using the pure-Ruby implementation" do
@@ -310,6 +412,45 @@ describe Addressable::IDNA, "when using the pure-Ruby implementation" do
 
   it_should_behave_like "converting from unicode to ASCII"
   it_should_behave_like "converting from ASCII to unicode"
+  it_should_behave_like "matching display-changing characters"
+
+  it "should load without warnings" do
+    Addressable.send(:remove_const, :IDNA)
+    expect { load "addressable/idna/pure.rb" }.not_to output.to_stderr
+  end
+
+  it "should prohibit exactly the code points in the nameprep tables" do
+    tables = [
+      # RFC 3454 Table C.1.2, non-ASCII space characters
+      [0x00A0, 0x1680, 0x2000..0x200B, 0x202F, 0x205F, 0x3000],
+      # Table C.2.2, non-ASCII control characters
+      [0x0080..0x009F, 0x06DD, 0x070F, 0x180E, 0x200C, 0x200D, 0x2028,
+       0x2029, 0x2060..0x2063, 0x206A..0x206F, 0xFEFF, 0xFFF9..0xFFFC,
+       0x1D173..0x1D17A],
+      # Table C.3, private use
+      [0xE000..0xF8FF, 0xF0000..0xFFFFD, 0x100000..0x10FFFD],
+      # Table C.4, non-character code points
+      [0xFDD0..0xFDEF] + (0..16).map do |plane|
+        (plane * 0x10000 + 0xFFFE)..(plane * 0x10000 + 0xFFFF)
+      end,
+      # Table C.6, inappropriate for plain text
+      [0xFFF9..0xFFFD],
+      # Table C.7, inappropriate for canonical representation
+      [0x2FF0..0x2FFB],
+      # Table C.8, change display properties or are deprecated
+      [0x0340, 0x0341, 0x200E, 0x200F, 0x202A..0x202E, 0x206A..0x206F],
+      # Table C.9, tagging characters
+      [0xE0001, 0xE0020..0xE007F],
+      # Table B.1, commonly mapped to nothing
+      [0x00AD, 0x034F, 0x1806, 0x180B..0x180D, 0x200B..0x200D, 0x2060,
+       0xFE00..0xFE0F, 0xFEFF]
+    ]
+    expected = tables.flatten.flat_map { |entry| Array(entry) }.uniq.sort
+    prohibited = ALL_CODE_POINTS.scan(
+      Addressable::IDNA::NAMEPREP_PROHIBITED
+    ).map(&:ord)
+    expect(prohibited).to eq(expected)
+  end
 
   begin
     require "fiber"
@@ -338,6 +479,12 @@ begin
 
     it_should_behave_like "converting from unicode to ASCII"
     it_should_behave_like "converting from ASCII to unicode"
+    it_should_behave_like "matching display-changing characters"
+
+    it "should load without warnings" do
+      Addressable.send(:remove_const, :IDNA)
+      expect { load "addressable/idna/native.rb" }.not_to output.to_stderr
+    end
   end
 rescue LoadError => error
   raise error if ENV["CI"] && TestHelper.native_supported?

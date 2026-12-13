@@ -5248,6 +5248,21 @@ describe Addressable::URI, "when displaying a host with an invalid A-label" do
   end
 end
 
+describe Addressable::URI, "when displaying a host with a label that " +
+    "decodes to characters that change how it displays" do
+  [
+    "http://xn--abcmoc-dm0c.com/",
+    "https://www.xn--mnchen-3ya1545d.de/",
+    "https://www.xn--mnchen-3ya3274d.de/"
+  ].each do |input|
+    it "should display '#{input}' with its normalized host" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.display_uri.host).to eq(uri.normalized_host)
+      expect(uri.display_uri.to_s).to eq(input)
+    end
+  end
+end
+
 describe Addressable::URI, "when parsed from " +
     "'http://www.詹姆斯.com/atomtests/iri/詹.html'" do
   before do
