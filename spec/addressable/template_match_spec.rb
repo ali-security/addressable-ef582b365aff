@@ -23,8 +23,10 @@ require "addressable/template"
 module TemplateMatchSpec
   OPERATORS = [nil, "+", "#", "/", ".", ";", "?", "&"]
 
-  # Addressable 2.9.0's Template#parse_new_template_pattern, kept verbatim as
-  # a compatibility oracle. The constants it uses have not changed.
+  # Addressable 2.9.0's Template#parse_new_template_pattern, kept as a
+  # compatibility oracle. The constants it uses have not changed. The pairs
+  # of the ;, ? and & variables that aren't exploded are one run, in any
+  # order, of the names of those variables, in the first one's place.
   LEGACY_PARSE_NEW_TEMPLATE_PATTERN = <<-'RUBY'
     def parse_new_template_pattern(pattern, processor = nil)
       # Escape the pattern. The two gsubs restore the escaped curly braces
@@ -47,8 +49,26 @@ module TemplateMatchSpec
         leader = Regexp.escape(LEADERS.fetch(operator, ''))
         joiner = Regexp.escape(JOINERS.fetch(operator, ','))
         varspecs = varlist.split(',')
-        combined = varspecs.map do |varspec|
+        named = varspecs.reject { |varspec| varspec[VARSPEC, 2] == '*' }
+        first_named = varspecs.index { |varspec| varspec[VARSPEC, 2] != '*' }
+        names = named.map { |varspec| varspec[VARSPEC, 1] }.uniq
+        names = names.sort_by { |name| -name.size }
+        names = "(?:#{names.map { |name| Regexp.escape(name) }.join('|')})"
+        pair = if operator == ';'
+          "#{names}(?:=#{UNRESERVED}*?)?"
+        else
+          "#{names}=#{UNRESERVED}*?"
+        end
+        combined = varspecs.each_with_index.map do |varspec, position|
           _, name, modifier = *varspec.match(VARSPEC)
+          if [';', '?', '&'].include?(operator) && modifier != '*'
+            next position == first_named ?
+              "(?<#{name}>#{pair}(?:#{joiner}#{pair})*)?" : "(?<#{name}>)"
+          end
+          # In ; expansion, a later variable starts where a pair starts, not
+          # in the middle of the name or value before it.
+          start = operator == ';' && position > 0 ?
+            "(?<![#{Addressable::URI::CharacterClasses::UNRESERVED}])" : ""
 
           result = processor && processor.respond_to?(:match) ? processor.match(name) : nil
           if result
@@ -78,7 +98,11 @@ module TemplateMatchSpec
                     else group
                     end
               joiner_pattern = operator.nil? ? joiner : "#{joiner}?"
-              "(?<#{name}>#{seg}(?:#{joiner_pattern}#{seg})*)?"
+              if start.empty?
+                "(?<#{name}>#{seg}(?:#{joiner_pattern}#{seg})*)?"
+              else
+                "(?<#{name}>(?:#{start}#{seg}(?:#{joiner_pattern}#{seg})*)?)"
+              end
             elsif varspecs.size > 1 && (operator == '+' || operator == '#') &&
                   varspec != varspecs.last
               "(?<#{name}>#{RESERVED_NO_COMMA}*+)?"
@@ -200,7 +224,9 @@ describe Addressable::Template, "#match" do
       ["{a,b,c}", "x,y"] => {"a" => "", "b" => "x", "c" => "y"},
       ["{/a,b*}", "/x/y"] => {"a" => "", "b" => ["x", "y"]},
       # ...and to the first variable for ;.
-      ["{;a,b}", ";a=1"] => {"a" => "", "b" => nil, "1" => ""},
+      # A ;, ? or & variable that isn't exploded takes the pair with its
+      # own name.
+      ["{;a,b}", ";a=1"] => {"a" => "1", "b" => nil},
       ["{;a,b}", ";a=1;b=2"] => {"a" => "1", "b" => "2"},
       ["{;a,b*}x", ";ax"] => {"a" => "", "b" => {}},
       # With several exploded variables, the first one takes the values for
@@ -215,14 +241,14 @@ describe Addressable::Template, "#match" do
       ["{;a*,b*}", ";a=1;b=2"] => {"a" => {"a" => "1", "b" => "2"}, "b" => {}},
       # ...and for ? and &, unless an empty member comes first...
       ["{?a*,b*}", "?a=1&b=2"] => {"a" => {"a" => "1", "b" => "2"}, "b" => nil},
+      # A variable that isn't exploded takes its own pair from them.
       ["{?a*,b*,c}", "?a=1&b=2&c=3"] => {
-        "a" => {"a" => "1", "b" => "2", "c" => "3"}, "b" => nil, "c" => nil
+        "a" => {"a" => "1", "b" => "2"}, "b" => nil, "c" => "3"
       },
       ["{?a*,b*}", "?&b=2"] => {"a" => nil, "b" => {"b" => "2"}},
       ["{&a*,b*}", "&&b=2"] => {"a" => nil, "b" => {"b" => "2"}},
-      ["{?a*,b,c*}", "?&=="] => {
-        "a" => nil, "b" => nil, nil => "", "c" => {nil => ""}
-      },
+      # A variable that isn't exploded doesn't take a pair without its name.
+      ["{?a*,b,c*}", "?&=="] => {"a" => nil, "b" => nil, "c" => {nil => ""}},
       # ...and the last one for /, . and the default operator.
       ["{/a*,b*}", "/x/y"] => {"a" => [], "b" => ["x", "y"]},
       ["{/a*,b*}", "//x/y"] => {"a" => [], "b" => ["x", "y"]},
