@@ -622,6 +622,33 @@ describe Addressable::Template do
       its(:variables){ should == ["path", "hash", "first"] }
       its(:captures){ should == ["foo", nil, nil] }
     end
+    context "multi-variable + expression followed by a literal" do
+      subject {
+        Addressable::Template.new(
+          "http://example.com/{+base,file}/edit"
+        ).match("http://example.com/docs/readme/edit")
+      }
+      its(:variables){ should == ["base", "file"] }
+      its(:captures){ should == [nil, "docs/readme"] }
+    end
+    context "multi-variable # expression followed by a literal" do
+      subject {
+        Addressable::Template.new(
+          "http://example.com/{#a,b}/{+c}"
+        ).match("http://example.com/#x/")
+      }
+      its(:variables){ should == ["a", "b", "c"] }
+      its(:captures){ should == [nil, "x", nil] }
+    end
+    context "+ expression with a variable before an explode modifier" do
+      subject {
+        Addressable::Template.new(
+          "http://example.com/{+path,segments*}"
+        ).match("http://example.com/a/b")
+      }
+      its(:variables){ should == ["path", "segments"] }
+      its(:captures){ should == ["a/b", []] }
+    end
   end
 
   describe 'match' do
@@ -993,14 +1020,144 @@ describe Addressable::Template do
         end
       end
       context "+ operator" do
-        subject { Addressable::Template.new("foo{+foo,bar}baz") }
+        subject { Addressable::Template.new("{+foo,bar}") }
         it "can match" do
-          data = subject.match("foofoo/bar,barbaz")
-          expect(data.mapping["bar"]).to eq("foo/bar,bar")
-          expect(data.mapping["foo"]).to eq("")
+          data = subject.match("foo/bar,baz")
+          expect(data.mapping["foo"]).to eq("foo/bar")
+          expect(data.mapping["bar"]).to eq("baz")
         end
         it "lists vars" do
           expect(subject.variables).to eq(["foo", "bar"])
+        end
+      end
+      context "+ operator with explode modifier" do
+        subject { Addressable::Template.new("{+foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a," * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "# operator with explode modifier" do
+        subject { Addressable::Template.new("{#foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("#" + "a," * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "+ operator with explode modifier and surrounding literals" do
+        subject { Addressable::Template.new("x{+foo*}y") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match("x" + ("a," * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "+ operator with multiple explode-modified variables" do
+        subject { Addressable::Template.new("{+foo*,bar*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a," * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "default operator with explode modifier" do
+        subject { Addressable::Template.new("{foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a," * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "/ operator with explode modifier" do
+        subject { Addressable::Template.new("{/foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a/" * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context ". operator with explode modifier" do
+        subject { Addressable::Template.new("{.foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a." * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "; operator with explode modifier" do
+        subject { Addressable::Template.new("{;foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a=1;" * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "? operator with explode modifier" do
+        subject { Addressable::Template.new("{?foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match("?" + ("a=1&" * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "& operator with explode modifier" do
+        subject { Addressable::Template.new("{&foo*}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("&a=1" * 1000) + "!")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "many variables in a single + expression" do
+        subject { Addressable::Template.new("{+v1,v2,v3,v4,v5,v6,v7,v8,v9,v10}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a," * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "consecutive + expressions without separators" do
+        subject { Addressable::Template.new("{+a}{+b}{+c}") }
+        it "should match in linear time against a non-matching payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("a" * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
+        end
+      end
+      context "percent-encoded payload with + explode modifier" do
+        subject { Addressable::Template.new("{+foo*}") }
+        it "should match in linear time against a non-matching percent-encoded payload" do
+          expect do
+            Timeout.timeout(10) do
+              expect(subject.match(("%2F" * 1000) + " ")).to be_nil
+            end
+          end.not_to raise_error
         end
       end
       context ". operator" do
