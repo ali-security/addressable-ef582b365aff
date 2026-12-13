@@ -99,6 +99,11 @@ module Addressable
     # warns about a duplicated range in a character class.
     DISPLAY_CHANGING = /[\p{Cc}\p{Cf}[\p{Default_Ignorable_Code_Point}&&\P{Cf}]]/
 
+    # The label separators of IDNA2003 (Section 3.1 of RFC 3490, since
+    # obsoleted by RFC 5890 and RFC 5891). A label that decodes to one of
+    # them would display as two labels.
+    LABEL_SEPARATORS = /[.\u3002\uFF0E\uFF61]/
+
     # :startdoc:
 
     # Converts from a Unicode internationalized domain name to an ASCII
@@ -106,6 +111,10 @@ module Addressable
     def self.to_ascii(input)
       input = input.to_s unless input.is_a?(String)
       input = input.dup.force_encoding(Encoding::UTF_8).unicode_normalize(:nfkc)
+      # NFKC maps U+FF0E to a dot and U+FF61 to U+3002. Map U+3002 to a dot
+      # too, so that each label separator of IDNA2003 (Section 3.1 of
+      # RFC 3490) separates labels.
+      input = input.tr("\u3002", ".")
       if input.respond_to?(:force_encoding)
         input.force_encoding(Encoding::ASCII_8BIT)
       end
@@ -140,9 +149,10 @@ module Addressable
             # A-label (Section 4.2 of RFC 3490, steps 6 and 7). That includes
             # a label that decodes to only ASCII characters. A label with a
             # character that would change how it displays is returned
-            # unchanged too.
+            # unchanged too, as is a label with a label separator.
             if to_ascii(decoded).downcase != part.downcase ||
-                decoded =~ NAMEPREP_PROHIBITED || decoded =~ DISPLAY_CHANGING
+                decoded =~ NAMEPREP_PROHIBITED || decoded =~ DISPLAY_CHANGING ||
+                decoded =~ LABEL_SEPARATORS
               part
             else
               decoded

@@ -72,6 +72,11 @@ module Addressable
     # a duplicated range in a character class.
     DISPLAY_CHANGING = /[\p{Cc}\p{Cf}[\p{Default_Ignorable_Code_Point}&&\P{Cf}]]/
 
+    # The label separators of IDNA2003 (Section 3.1 of RFC 3490, since
+    # obsoleted by RFC 5890 and RFC 5891). A label that decodes to one of
+    # them would display as two labels.
+    LABEL_SEPARATORS = /[.\u3002\uFF0E\uFF61]/
+
     def self.to_unicode(value)
       value.to_s.split('.', -1).map do |segment|
         if segment.include?("\0")
@@ -79,7 +84,11 @@ module Addressable
           segment
         elsif segment.size > 0 && segment.size < 64
           decoded = IDN::Idna.toUnicode(segment, IDN::Idna::ALLOW_UNASSIGNED)
-          decoded =~ DISPLAY_CHANGING ? segment : decoded
+          if decoded =~ DISPLAY_CHANGING || decoded =~ LABEL_SEPARATORS
+            segment
+          else
+            decoded
+          end
         elsif segment.size >= 64
           segment
         else

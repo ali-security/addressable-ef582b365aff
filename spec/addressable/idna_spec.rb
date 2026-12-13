@@ -167,6 +167,19 @@ shared_examples_for "converting from unicode to ASCII" do
       "caf\u00E9\0x.example".b
     )
   end
+
+  # Section 3.1 of RFC 3490
+  {
+    "paypal\u3002com" => "paypal.com",
+    "paypal\uFF0Ecom" => "paypal.com",
+    "paypal\uFF61com" => "paypal.com",
+    "b\u00FCcher\u3002example" => "xn--bcher-kva.example",
+    "b\u00FCcher\uFF61example\u3002com" => "xn--bcher-kva.example.com"
+  }.each do |unicode, ascii|
+    it "should treat each label separator in #{unicode.inspect} as a dot" do
+      expect(Addressable::IDNA.to_ascii(unicode)).to eq(ascii)
+    end
+  end
 end
 
 shared_examples_for "converting from ASCII to unicode" do
@@ -414,6 +427,24 @@ shared_examples_for "converting from ASCII to unicode" do
     expect(Addressable::IDNA.to_unicode("xn--bcher-kva.a\0b")).to eq(
       "b\u00FCcher.a\0b"
     )
+  end
+
+  # A label that decodes to a label separator (Section 3.1 of RFC 3490) would
+  # display as two labels. Each label is "paypal<separator>com", or the
+  # separator alone.
+  {
+    "an ideographic full stop (U+3002)" => "xn--paypalcom-bk3h",
+    "a fullwidth full stop (U+FF0E)" => "xn--paypalcom-b854c",
+    "a halfwidth ideographic full stop (U+FF61)" => "xn--paypalcom-0w64c",
+    "only an ideographic full stop (U+3002)" => "xn--r6j"
+  }.each do |description, label|
+    it "should return the identity conversion for a label with " +
+        description do
+      expect(Addressable::IDNA.to_unicode(label)).to eq(label)
+      expect(Addressable::IDNA.to_unicode("www.#{label}.com")).to eq(
+        "www.#{label}.com"
+      )
+    end
   end
 end
 
