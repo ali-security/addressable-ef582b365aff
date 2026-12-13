@@ -135,13 +135,33 @@ module TemplateMatchSpec
     Legacy.parse_new_template_pattern(pattern)[1]
   end
 
+  # The regexp that commits to choices, which engines that can't match the
+  # one that keeps every choice open in linear time use.
   def self.regexp(pattern)
-    Addressable::Template.new(pattern).send(:parse_template_pattern, pattern)[1]
+    committed(Addressable::Template.new(pattern)).send(
+      :parse_template_pattern, pattern
+    )[1]
   end
 
-  # The expression without the \A and \z anchors around the whole template.
+  # Template#match, or nil for a URI that Addressable::URI.parse rejects
+  # before the template is matched, such as one ending in a scheme's ":".
+  def self.match(template, uri)
+    template.match(uri)
+  rescue Addressable::URI::InvalidURIError
+    nil
+  end
+
+  # The template, using the regexp that commits to choices on every Ruby.
+  def self.committed(template)
+    template.define_singleton_method(:linear_time?) { |_| false }
+    template
+  end
+
+  # A template with one block, without the \A and \z anchors and any atomic
+  # group around it.
   def self.unanchored(regexp)
-    regexp.source[/\A\\A(.*)\\z\z/m, 1]
+    source = regexp.source
+    source[/\A\A\(\?>(.*)\z\)\z/m, 1] || source[/\A\A(.*)\z\z/m, 1]
   end
 
   def self.leader(operator)
@@ -188,6 +208,35 @@ module TemplateMatchSpec
   def self.alphabet(operator, *extra)
     ([leader(operator), joiner(operator), "a", "=", "%41"] + extra).
       reject(&:empty?).uniq
+  end
+
+  # Whether the template keeps a choice that the reference could change for
+  # this string. An expression's variables don't divide the same text in
+  # more than one way, so that a URI that doesn't match is rejected in
+  # linear time:
+  #
+  # * An exploded /, . or default variable before unexploded ones takes
+  #   whole members, so its empty members differ.
+  # * A ? or & variable after an exploded one starts after an empty member,
+  #   so a value after an empty first member differs.
+  # * The variables of a + or # expression take one value each, in order,
+  #   with a name that's repeated.
+  def self.committed?(pattern, operator, string)
+    leader = leader(operator)
+    joiner = joiner(operator)
+    shape = pattern.sub(operator.to_s, "")
+    case operator
+    when nil, "/", "."
+      ["{a*,b}", "{a*,b}x", "{a*,b,c}x"].include?(shape) &&
+        (string.start_with?(leader + joiner) || string.include?(joiner * 2))
+    when "?", "&"
+      ["{a*,b,c*}", "{a*,c*,b,b}", "{a*,b,c}x"].include?(shape) &&
+        string.start_with?(leader + joiner)
+    when "+", "#"
+      shape == "{a,b,a}"
+    else
+      false
+    end
   end
 end
 
@@ -249,6 +298,49 @@ describe Addressable::Template, "#match" do
       ["{&a*,b*}", "&&b=2"] => {"a" => nil, "b" => {"b" => "2"}},
       # A variable that isn't exploded doesn't take a pair without its name.
       ["{?a*,b,c*}", "?&=="] => {"a" => nil, "b" => nil, "c" => {nil => ""}},
+      # An exploded /, . or default variable before unexploded ones takes
+      # whole members, and the later variables divide what's after them.
+      ["{/a*,b,c}x", "/p/q/rx"] => {"a" => ["p"], "b" => "q", "c" => "r"},
+      # A plain expression can't contain "=", so the value before it isn't
+      # committed to.
+      ["{+a}={c}", "p=q=r"] => {"a" => "p=q", "c" => "r"},
+      ["{+a}{b,c}", "x/yz,w"] => {"a" => "x/", "b" => "yz", "c" => "w"},
+      # A value that can contain the literal text after it takes it where the
+      # rest of the URI can still match.
+      ["/{+path}.{format}", "/docs/v1.2/guide.html"] => {
+        "path" => "docs/v1.2/guide", "format" => "html"
+      },
+      ["/{+prefix}-{id}", "/a-b/c-9"] => {"prefix" => "a-b/c", "id" => "9"},
+      ["/files/{+name}_{rev}", "/files/x_y/z_3"] => {
+        "name" => "x_y/z", "rev" => "3"
+      },
+      ["{+base}{/owner,repo}", "example.com/git/foo/bar"] => {
+        "base" => "example.com/git", "owner" => "foo", "repo" => "bar"
+      },
+      ["/api{/version}{/resource}.{format}", "/api/users.json"] => {
+        "version" => nil, "resource" => "users", "format" => "json"
+      },
+      ["{?a*}={+b,c}=", "?=="] => {"a" => nil, "b" => nil, "c" => nil},
+      ["{a*,b*},{#c}{;d}", ",,"] => {
+        "a" => [","], "b" => [], "c" => nil, "d" => nil
+      },
+      ["/{.a}{.b*}?{.c*,d*}.", "/?.."] => {
+        "a" => nil, "b" => nil, "c" => [], "d" => []
+      },
+      # An exploded + or # value can't end before literal text that its
+      # members could contain.
+      ["{+a}-{+d*}-", "x--"] => {"a" => "x", "d" => nil},
+      ["{#d*}/", "#/"] => {"d" => nil},
+      ["{+a}{+b*}{/c}.", "x,y/z."] => {"a" => "x,y", "b" => nil, "c" => "z"},
+      # An exploded + or # value before an unexploded one takes its members
+      # up to the last comma, and the unexploded one the rest.
+      ["{+d}\#{+b*,c}&", "x#y,z#w&"] => {"d" => "x", "b" => ["y"], "c" => "z#w"},
+      ["{+d}\#{+b*,c}&", "x#y#z&"] => {"d" => "x", "b" => nil, "c" => "y#z"},
+      # Literal text that nothing after it can contain is the last of its
+      # character in the URI.
+      ["/{+a,b,c}/{+c,a}{/a},{;c};", "/x,y/p,q/r,;c=1;"] => {
+        "a" => "x", "b" => "y/p", "c" => "q"
+      },
       # ...and the last one for /, . and the default operator.
       ["{/a*,b*}", "/x/y"] => {"a" => [], "b" => ["x", "y"]},
       ["{/a*,b*}", "//x/y"] => {"a" => [], "b" => ["x", "y"]},
@@ -292,12 +384,32 @@ describe Addressable::Template, "#match" do
       ["{+v1,v2,v3}x", "a,b,x"] => {"v1" => "a", "v2" => "b", "v3" => ""},
       ["{#v1,v2}", "#,b"] => {"v1" => "", "v2" => "b"},
       ["{+v1,v2},x", "a,b,x"] => {"v1" => "a", "v2" => "b"},
-      ["{+v1,v2,v1}", "a,b,c"] => {"v1" => "", "v2" => "a"}
+      # A repeated name keeps its first value.
+      ["{+v1,v2,v1}", "a,b,c"] => {"v1" => "a", "v2" => "b"},
+      ["{+a,b},x", "p,x"] => {"a" => "p", "b" => ""},
+      ["{+a,b},x", "p,q,x"] => {"a" => "p", "b" => "q"}
     }.each do |(pattern, uri), mapping|
       it "matches #{uri.inspect} against #{pattern} as 2.9.0 did" do
         expect(Addressable::Template.new(pattern).match(uri).mapping).to eq(
           mapping
         )
+      end
+    end
+
+    {
+      # A name in two expressions must get the same value from both.
+      [".{#b,c}{&c,a,b}.", ".#x,y&c=y&a=%3B."] => {
+        "b" => "x", "c" => "y", "a" => ";"
+      }
+    }.each do |(pattern, uri), mapping|
+      it "matches #{uri.inspect} against #{pattern} with either regexp" do
+        open = Addressable::Template.new(pattern)
+        open.define_singleton_method(:linear_time?) { |_| true }
+        committed = TemplateMatchSpec.committed(
+          Addressable::Template.new(pattern)
+        )
+        expect(open.match(uri).mapping).to eq(mapping)
+        expect(committed.match(uri).mapping).to eq(mapping)
       end
     end
 
@@ -339,6 +451,7 @@ describe Addressable::Template, "#match" do
           current = TemplateMatchSpec.regexp(pattern)
           alphabet = TemplateMatchSpec.alphabet(operator, "x")
           TemplateMatchSpec.strings(alphabet, 5).each do |string|
+            next if TemplateMatchSpec.committed?(pattern, operator, string)
             expected = legacy.match(string)
             actual = current.match(string)
             expect(TemplateMatchSpec.named_captures(actual)).to eq(
@@ -347,6 +460,41 @@ describe Addressable::Template, "#match" do
           end
         end
       end
+    end
+
+    [
+      "/{+path}.{format}", "{+a}\#{b}\#{c}", "{+base}\#{a}", "{a,b}.{c}",
+      "{+a}/{b}{/c*}", "{+a}-{+d*}-", "{#b*,c},{#d,c,a*};", "{a*,b*},{#c}{;d}",
+      "/{.a}{.b*}?{.c*,d*}.", "{?a*}={+b,c}=", "/{year}-{month}-{day}",
+      "{+a}/{b}-{+c}", "{.a*,b*,c}", "{a*}{.a*,b*,c}", "{+v1,v2,v3},{+d}"
+    ].each do |pattern|
+      it "gives the same values whether or not it commits for #{pattern}" do
+        template = Addressable::Template.new(pattern)
+        open = template.send(
+          :parse_new_template_pattern, pattern, nil, nil, false
+        )[1]
+        allow(template).to receive(:linear_time?).and_return(false)
+        committed = template.send(
+          :parse_new_template_pattern, pattern, nil, nil, true
+        )[1]
+        expect(committed).not_to eq(open)
+        alphabet = ["a", "/", ".", "-", ",", "#", "%23", "?", "=", ";"]
+        TemplateMatchSpec.strings(alphabet, 4).each do |string|
+          expect(TemplateMatchSpec.named_captures(committed.match(string))).to eq(
+            TemplateMatchSpec.named_captures(open.match(string))
+          ), "for #{string.inspect}"
+        end
+      end
+    end
+
+    it "keeps every choice open where the engine matches in linear time" do
+      template = Addressable::Template.new("/{year}-{month}-{day}")
+      allow(template).to receive(:linear_time?).and_return(true)
+      stub_const("Addressable::Template::LINEAR_TIME_CHECKED", true)
+      regexp = template.send(:parse_new_template_pattern, template.pattern)[1]
+      expect(regexp).to eq(template.send(
+        :parse_new_template_pattern, template.pattern, nil, nil, false
+      )[1])
     end
 
     it "calls a processor's match method once per variable, in order" do
@@ -371,6 +519,36 @@ describe Addressable::Template, "#match" do
       )
     end
 
+    it "keeps every choice open when a processor gives a pattern" do
+      processor = Object.new
+      def processor.match(name)
+        name == "id" || name == "c" ? "[0-9]+" : nil
+      end
+      expect(
+        Addressable::Template.new("/{slug}-{id}").
+          match("/my-post-title-123", processor).mapping
+      ).to eq("slug" => "my-post-title", "id" => "123")
+      expect(
+        Addressable::Template.new("{+a,b}{c}").match("x,yz12", processor).mapping
+      ).to eq("a" => "x", "b" => "yz", "c" => "12")
+    end
+
+    it "commits to choices with a processor that gives no patterns" do
+      processor = Object.new
+      def processor.match(name)
+        nil
+      end
+      template = Addressable::Template.new("/{year}-{month}-{day}")
+      expect do
+        Timeout.timeout(10) do
+          expect(template.match("/" + ("-" * 4000) + "!", processor)).to be_nil
+        end
+      end.not_to raise_error
+      expect(template.match("/2024-01-02", processor).mapping).to eq(
+        "year" => "2024", "month" => "01", "day" => "02"
+      )
+    end
+
     it "keeps 2.9.0's matching when a processor supplies a pattern" do
       processor = Object.new
       def processor.match(name)
@@ -387,6 +565,15 @@ describe Addressable::Template, "#match" do
   end
 
   context "with adversarial input" do
+    # A shorter payload for these where the template commits to choices, as
+    # it does where the regular expression engine can't match the regexp
+    # that keeps every choice open in linear time, to keep slow runners
+    # within the time limit. It is still long enough for backtracking that
+    # grows exponentially to time out.
+    committed_payloads = {
+      "{+d}{/d,c*}\#{+b*,c,a*}&{?c*}" => ("/a%23" * 2000) + " ",
+      ",{c*,d*,a*},{+a*,d,b*}.json" => ("," * 250) + "?.json"
+    }
     {
       "{/foo*}" => "/" + ("%41/" * 1000) + "!",
       "{/foo*}{?q*}" => "/" + ("a/" * 500) + "?" + ("a=" * 500) + "!",
@@ -448,15 +635,105 @@ describe Addressable::Template, "#match" do
       "{#v1,v2,v3,v4,v5,v6,v7,v8}" => "#" + ("," * 8000) + " ",
       "{+v1,v2,v3,v4,v5,v6,v7,v8}{+c,d}" => ("a," * 2000) + " ",
       "{a,b}{c*}" => ("a," * 2000) + "!",
-      "{.a,b}{c,d*}" => "." + ("a" * 4000) + "!"
-    }.each do |name, payload|
-      it "rejects a long payload for #{name} in linear time" do
-        template = Addressable::Template.new(name.split(" ").first)
+      "{.a,b}{c,d*}" => "." + ("a" * 4000) + "!",
+      "{+a,c,c,c}" => ("," * 4000) + " ",
+      "{+v1,v2,v3,v4,v5,v6,v7,v8}{c*}" => ("," * 8000) + " ",
+      "{+a,b,c},{+d}" => ("," * 16_000) + " ",
+      "{a*}{.a*,b*,c}" => ("." * 4000) + " ",
+      "{a*}{.a*,b*,c}." => ("." * 4000) + " ",
+      "{.a*,b*,c}" => ("." * 24_000) + " ",
+      "{?a*,b,c*}" => "?" + ("a=a&b=b&" * 8000) + " ",
+      "{?a,a*,a*}{a*}{.a*,b*,c}" => ("." * 4000) + " ",
+      "{d*,b,a}-" => (".--" * 12_000) + " ",
+      "/{year}-{month}-{day}" => "/" + ("-" * 4000) + "!",
+      "/v{major}.{minor}.{patch}" => "/v" + ("." * 4000) + "!",
+      "{+base}/{+path}/{+file}" => ("/" * 4000) + " ",
+      "/{year}-{month}-{day}/{a}{b}" => "/" + ("-" * 4000) + "!",
+      "/{year}-{month}-{day}{/a,b}" => "/" + ("-" * 4000) + "!",
+      "{+a}/{b}-{+c}" => ("/b-" * 32_000) + " ",
+      "{+a}/{b}{/c*}" => ("/b/" * 16_000) + " ",
+      "{+a}/{b,c}/{+d}" => ("/b," * 24_000) + " ",
+      "{+a}\#{b}\#{c}" => ("%23" * 20_000) + " ",
+      "{+a}\#{b}\#{c}/x/" => ("%23" * 4000) + " ",
+      "{+a}\#{b}/x/{c}" => ("%23" * 20_000) + " ",
+      "{+base}\#{a}" => ("%23" * 50_000) + " ",
+      "{a,b}{c}" => ("a" * 60_000) + "!",
+      "{a,b}{c,d}{e,f}" => ("a" * 2000) + "!",
+      "{+a}{b,c}" => ("a" * 60_000) + " ",
+      "/{+path}.{format}" => "/" + ("." * 8000) + "/-",
+      "{+base}{/owner,repo}" => ("/" * 8000) + " ",
+      "/files/{+name}_{rev}" => "/files/" + ("_/" * 8000) + " ",
+      "{a,b}.{c}" => ("." * 8000) + ",",
+      "{+a}\#{b}" => "#" + ("%23" * 8000) + "/",
+      "{+a}-{+d*}-" => ("-," * 8000) + "-",
+      "{#b*,c},{#d,c,a*};" => ("#,#" * 8000) + ";;",
+      "{?a*}={+b,c}=" => "?" + ("=" * 8000) + "&=",
+      "{+a}{+b*}{/c}." => ("=+." * 8000) + " ",
+      "/{+a,b,c}/{+c,a}{/a},{;c};" => "/" + ("/,?" * 8000) + " ",
+      "{+d}\#{+b*,c}&{?x*}" => ("?%23" * 8000) + " ",
+      "{+d}{/d,c*}\#{+b*,c,a*}&{?c*}" => ("/a%23" * 8000) + " ",
+      "{+d}{/d,c*}\#{+b*,c,a*}&{?c*} (no member ends)" =>
+        ("%23/" * 1000) + "&",
+      "{+b,c*,a},{/c,a*}{+c*,b};{\#b,d}" => ("," * 2000) + " ",
+      "{.b,a}{b*,c,d}{d*,a}/x/{/d*,b*,a*}/x/" => ("," * 2000) + "/x/a/x/",
+      ",{c*,d*,a*},{+a*,d,b*}.json" => ("," * 1000) + "?.json"
+    }.each do |name, long_payload|
+      template = Addressable::Template.new(name.split(" ").first)
+      suffix = template.pattern[/[^}]*\z/]
+      # The payload as it is, and ending in each character that the
+      # template could match instead, alone and before the literal text
+      # that ends the template, so that it can't be rejected just for that.
+      endings = ["", "/", "?", "#", ":", ",", ".", "=", "&", ";", "-", "%"]
+      variants = lambda do |payload|
+        [payload] + endings.flat_map do |ending|
+          base = payload.sub(/[ !]\z/, "") + ending
+          suffix.empty? ? [base] : [base, base + suffix]
+        end
+      end
+      committed_payload = committed_payloads.fetch(name, long_payload)
+      long = "a long payload for #{name} in linear time"
+      committed_description =
+        committed_payloads.key?(name) ? "a shorter payload for #{name}" : long
+      # The template commits to choices itself where the engine can't match
+      # the regexp that keeps every choice open in linear time.
+      commits = committed_payloads.key?(name) &&
+        template.to_regexp == TemplateMatchSpec.committed(
+          Addressable::Template.new(template.pattern)
+        ).to_regexp
+      payload, description =
+        if commits
+          [committed_payload, committed_description]
+        else
+          [long_payload, long]
+        end
+
+      it "matches #{description}" do
         expect do
           Timeout.timeout(10) do
-            expect(template.match(payload)).to be_nil
+            variants.call(payload).each do |variant|
+              TemplateMatchSpec.match(template, variant)
+            end
           end
         end.not_to raise_error
+      end
+
+      it "matches #{committed_description} when it commits to choices" do
+        committed = TemplateMatchSpec.committed(
+          Addressable::Template.new(template.pattern)
+        )
+        expect do
+          Timeout.timeout(10) do
+            variants.call(committed_payload).each do |variant|
+              TemplateMatchSpec.match(committed, variant)
+            end
+          end
+        end.not_to raise_error
+      end
+
+      next unless payload =~ /[ !]\z/
+
+      it "rejects the long payload for #{name}" do
+        expect(template.match(payload)).to be_nil
       end
     end
   end
