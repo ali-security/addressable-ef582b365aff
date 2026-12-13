@@ -14,7 +14,7 @@ jobs:
       matrix:
         ruby: [2.7]
         idna_mode: [native, pure]
-        os: [ubuntu-20.04]
+        os: [ubuntu-24.04]
     env:
       IDNA_MODE: ${{ matrix.idna_mode }}
     steps:
@@ -46,7 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         ruby: [2.7]
-        os: [ubuntu-20.04]
+        os: [ubuntu-24.04]
     env:
       BUNDLE_WITHOUT: development
       COVERALLS_SERVICE_NAME: github
@@ -78,7 +78,6 @@ jobs:
       matrix:
         # the job name is composed by these attributes
         ruby:
-          - 2.2
           - 2.3
           - 2.4
           - 2.5
@@ -93,30 +92,38 @@ jobs:
           - jruby-9.2
           - jruby-9.3
           - jruby-9.4
-          - truffleruby-22.1
           - truffleruby-22.2
           - truffleruby-22.3
         os:
-          - ubuntu-20.04
+          - ubuntu-24.04
         gemfile:
           - Gemfile
+        # Seal: setup-ruby has no ubuntu-24.04 builds of these; run them on 22.04.
+        exclude:
+          - { os: ubuntu-24.04, ruby: jruby-9.1 }
+          - { os: ubuntu-24.04, ruby: jruby-9.2 }
+          - { os: ubuntu-24.04, ruby: truffleruby-22.2 }
+          - { os: ubuntu-24.04, ruby: truffleruby-22.3 }
         include:
-          - { os: ubuntu-20.04, ruby: 2.7, gemfile: gemfiles/public_suffix_2.rb }
-          - { os: ubuntu-20.04, ruby: 2.7, gemfile: gemfiles/public_suffix_3.rb }
-          - { os: ubuntu-20.04, ruby: 2.7, gemfile: gemfiles/public_suffix_4.rb }
+          - { os: ubuntu-22.04, ruby: jruby-9.1, gemfile: Gemfile }
+          - { os: ubuntu-22.04, ruby: jruby-9.2, gemfile: Gemfile }
+          - { os: ubuntu-22.04, ruby: truffleruby-22.2, gemfile: Gemfile, spec-opts: "--require ./.github/seal-truffleruby22.rb" }
+          - { os: ubuntu-22.04, ruby: truffleruby-22.3, gemfile: Gemfile, spec-opts: "--require ./.github/seal-truffleruby22.rb" }
+          - { os: ubuntu-24.04, ruby: 2.7, gemfile: gemfiles/public_suffix_2.rb }
+          - { os: ubuntu-24.04, ruby: 2.7, gemfile: gemfiles/public_suffix_3.rb }
+          - { os: ubuntu-24.04, ruby: 2.7, gemfile: gemfiles/public_suffix_4.rb }
           # Ubuntu
           - { os: ubuntu-22.04, ruby: 3.1 }
           # macOS
-          - { os: macos-11,     ruby: 3.1 }
-          - { os: macos-12,     ruby: 3.1 }
+          - { os: macos-15,     ruby: 3.1 }
+          - { os: macos-15-intel, ruby: 3.1 }
           # Windows
-          - { os: windows-2019, ruby: 3.1 }
           - { os: windows-2022, ruby: 3.1 }
           - { os: windows-2022, ruby: jruby-9.3 }
           # allowed to fail
-          - { os: ubuntu-20.04, ruby: head, gemfile: Gemfile, allow-failure: true }
-          - { os: ubuntu-20.04, ruby: jruby-head, gemfile: Gemfile, allow-failure: true }
-          - { os: ubuntu-20.04, ruby: truffleruby-head, gemfile: Gemfile, allow-failure: true }
+          - { os: ubuntu-24.04, ruby: head, gemfile: Gemfile, allow-failure: true }
+          - { os: ubuntu-24.04, ruby: jruby-head, gemfile: Gemfile, allow-failure: true }
+          - { os: ubuntu-24.04, ruby: truffleruby-head, gemfile: Gemfile, allow-failure: true }
     env:
       BUNDLE_GEMFILE: ${{ matrix.gemfile }}
       BUNDLE_WITHOUT: development:coverage
@@ -151,6 +158,8 @@ jobs:
       - name: Run specs
         continue-on-error: ${{ matrix.allow-failure || false }}
         id: specs
+        env:
+          SPEC_OPTS: ${{ matrix.spec-opts }}
         run: bundle exec rake spec
 
       # because continue-on-error marks the steps as pass if they fail
@@ -163,3 +172,32 @@ jobs:
       - name: >-
           Run specs outcome: ${{ steps.specs.outcome }}
         run: echo NOOP
+
+  # Seal: build the gem the way the release workflow does (Rakefile's
+  # gem task, which packs PKG_FILES), for the sealed artifact.
+  gem:
+    runs-on: ubuntu-24.04
+    env:
+      BUNDLE_WITHOUT: coverage
+      IDNA_MODE: pure
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: false
+          ruby-version: 3.3
+
+      - name: Install gems
+        run: bundle install
+
+      - name: Build gem
+        run: bundle exec rake gem:gem
+
+      - name: Upload gem
+        uses: actions/upload-artifact@v4
+        with:
+          name: addressable-gem
+          path: pkg/addressable-*.gem
+          if-no-files-found: error
