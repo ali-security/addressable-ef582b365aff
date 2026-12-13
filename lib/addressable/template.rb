@@ -914,7 +914,8 @@ module Addressable
     # operator.
     #
     # @param [Hash, Array, String] value
-    #   Normalizes unicode keys and values with String#unicode_normalize (NFC)
+    #   Normalizes unicode keys and values to NFC, leaving a run of more than
+    #   30 combining marks as it is
     #
     # @return [Hash, Array, String] The normalized values
     def normalize_value(value)
@@ -931,7 +932,7 @@ module Addressable
         if value.encoding != Encoding::UTF_8
           value = value.dup.force_encoding(Encoding::UTF_8)
         end
-        value = value.unicode_normalize(:nfc)
+        value = UnicodeNormalization.normalize(value, :nfc)
       end
       value
     end

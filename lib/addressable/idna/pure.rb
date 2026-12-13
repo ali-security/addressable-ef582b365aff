@@ -17,6 +17,8 @@
 #++
 
 
+require "addressable/unicode_normalization"
+
 module Addressable
   module IDNA
     # This module is loosely based on idn_actionmailer by Mick Staugaard,
@@ -195,7 +197,9 @@ module Addressable
     # domain name as described in RFC 3490.
     def self.to_ascii(input)
       input = input.to_s unless input.is_a?(String)
-      input = input.dup.force_encoding(Encoding::UTF_8).unicode_normalize(:nfkc)
+      input = UnicodeNormalization.normalize(
+        input.dup.force_encoding(Encoding::UTF_8), :nfkc
+      )
       # NFKC maps U+FF0E to a dot and U+FF61 to U+3002. Map U+3002 to a dot
       # too, so that each label separator of IDNA2003 (Section 3.1 of
       # RFC 3490) separates labels.
