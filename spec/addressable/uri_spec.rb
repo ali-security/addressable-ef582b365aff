@@ -79,6 +79,38 @@ describe Addressable::URI, "when created with a invalid encoded port number" do
   end
 end
 
+describe Addressable::URI, "when created with a port number with a " +
+    "line break" do
+  ["8080\n", "\n8080", "80\nx"].each do |port|
+    it "should raise an error for #{port.inspect}" do
+      expect do
+        Addressable::URI.new(:host => "example.com", :port => port)
+      end.to raise_error(Addressable::URI::InvalidURIError)
+    end
+  end
+end
+
+describe Addressable::URI, "when assigned a port number with a line break" do
+  before do
+    @uri = Addressable::URI.parse("http://example.com:8080/")
+  end
+
+  ["81\n", "\n81", "81\nx", "x\n81", ":\n81", "81\r\n", "%0A81"].each do |port|
+    it "should raise an error for #{port.inspect}" do
+      expect do
+        @uri.port = port
+      end.to raise_error(Addressable::URI::InvalidURIError)
+      expect(@uri.port).to eq(8080)
+      expect(@uri.to_s).to eq("http://example.com:8080/")
+    end
+  end
+
+  it "should still accept a port number without one" do
+    @uri.port = "81"
+    expect(@uri.port).to eq(81)
+  end
+end
+
 describe Addressable::URI, "when created with a non-string scheme" do
   it "should raise an error" do
     expect do
@@ -2038,6 +2070,150 @@ describe Addressable::URI, "when parsed from " +
 
   it "should have an origin of 'http://example.com'" do
     expect(@uri.origin).to eq('http://example.com')
+  end
+end
+
+# An empty port is the same as no port (Section 3.2.3 of RFC 3986).
+describe Addressable::URI, "when assigned an origin with an empty port" do
+  before do
+    @uri = Addressable::URI.parse("http://placeholder.example/p?q=1#f")
+  end
+
+  {
+    "http://example.com:" => "http://example.com",
+    "HTTPS://EXAMPLE.org:" => "https://example.org",
+    "ws://192.0.2.1:" => "ws://192.0.2.1",
+    "foo://a-b.example:" => "foo://a-b.example",
+    "http://%65xample.com:" => "http://example.com",
+    "http://[::1]:" => "http://[::1]",
+    "http://[v1.fe80::a]:" => "http://[v1.fe80::a]"
+  }.each do |origin, expected|
+    it "should treat '#{origin}' as having no port" do
+      @uri.origin = origin
+      expect(@uri.origin).to eq(expected)
+      expect(@uri.port).to eq(nil)
+      expect(@uri.to_s).to eq("#{origin.sub(/:\z/, "")}/p?q=1#f")
+      expect(@uri.origin).to eq(Addressable::URI.parse(origin).origin)
+    end
+  end
+
+  [
+    "http://u:p@example.com:",
+    "http://user:secret@example.com:",
+    "http://example.com:8080/a:",
+    "http://example.com/a:",
+    "http://example.com:?a:"
+  ].each do |origin|
+    it "should raise for '#{origin}', which isn't an origin" do
+      expect do
+        @uri.origin = origin
+      end.to raise_error(Addressable::URI::InvalidURIError)
+      expect(@uri.to_s).to eq("http://placeholder.example/p?q=1#f")
+    end
+  end
+end
+
+# A serialized origin is a scheme, host and port (Section 6.2 of RFC 6454).
+describe Addressable::URI, "when assigned an origin" do
+  before do
+    @uri = Addressable::URI.parse("http://placeholder.example/p?q=1#f")
+  end
+
+  {
+    "http://[::1]" => ["[::1]", nil],
+    "http://[::1]:8080" => ["[::1]", 8080],
+    "https://[2001:db8::7]:443" => ["[2001:db8::7]", 443],
+    "http://[2001:DB8:0:0:8:800:200C:417A]:81" =>
+      ["[2001:DB8:0:0:8:800:200C:417A]", 81],
+    "http://[v1.fe80::a]:8080" => ["[v1.fe80::a]", 8080],
+    "http://192.0.2.1:8080" => ["192.0.2.1", 8080],
+    "http://example.com:80" => ["example.com", 80]
+  }.each do |origin, (host, port)|
+    it "should take the host and port from '#{origin}'" do
+      @uri.origin = origin
+      expect(@uri.host).to eq(host)
+      expect(@uri.port).to eq(port)
+      expect(@uri.path).to eq("/p")
+      expect(@uri.query).to eq("q=1")
+      expect(@uri.fragment).to eq("f")
+      expect(@uri.origin).to eq(Addressable::URI.parse(origin).origin)
+    end
+  end
+
+  {
+    "http://user@example.com" => "userinfo",
+    "http://example.com/" => "a path",
+    "http://example.com:8080/a" => "a path",
+    "http://[::1]/" => "a path",
+    "http://example.com?q" => "a query",
+    "http://example.com#f" => "a fragment"
+  }.each do |origin, part|
+    it "should raise for '#{origin}', which has #{part}" do
+      expect do
+        @uri.origin = origin
+      end.to raise_error(
+        Addressable::URI::InvalidURIError,
+        "An origin cannot include userinfo, a path, query, or fragment."
+      )
+      expect(@uri.to_s).to eq("http://placeholder.example/p?q=1#f")
+    end
+  end
+
+  [
+    "http://user:secret@example.com",
+    "http://user:8080@example.com",
+    "http://[::1]@example.com"
+  ].each do |origin|
+    it "should raise for '#{origin}', which has userinfo" do
+      expect do
+        @uri.origin = origin
+      end.to raise_error(
+        Addressable::URI::InvalidURIError,
+        "An origin cannot include userinfo, a path, query, or fragment."
+      )
+      expect(@uri.to_s).to eq("http://placeholder.example/p?q=1#f")
+    end
+  end
+
+  {
+    "http://example.com:http" => "http",
+    "http://example.com:8080:8081" => "8080:8081",
+    "http://[::1]:8080]" => "8080]",
+    "http://example.com:8080\n" => "8080\n",
+    "http://example.com:\n8080" => "\n8080",
+    "http://[::1]::\n8080" => ":\n8080"
+  }.each do |origin, port|
+    it "should raise for '#{origin.inspect}', which has an invalid port" do
+      expect do
+        @uri.origin = origin
+      end.to raise_error(
+        Addressable::URI::InvalidURIError,
+        "Invalid port number: #{port.inspect}"
+      )
+      expect(@uri.to_s).to eq("http://placeholder.example/p?q=1#f")
+    end
+  end
+
+  it "should raise for an origin with an unclosed IPv6 host" do
+    expect do
+      @uri.origin = "http://[::1"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "should name the missing scheme" do
+    expect do
+      @uri.origin = "//example.com"
+    end.to raise_error(
+      Addressable::URI::InvalidURIError, "An origin cannot omit the scheme."
+    )
+  end
+
+  it "should name the missing host" do
+    expect do
+      @uri.origin = "http://"
+    end.to raise_error(
+      Addressable::URI::InvalidURIError, "An origin cannot omit the host."
+    )
   end
 end
 
